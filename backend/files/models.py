@@ -39,3 +39,24 @@ class FileUpload(models.Model):
 
     def __str__(self):
         return self.nome_exib
+
+
+class TraducaoSalva(models.Model):
+    """Resultado da IA (tradução ou resumo) guardado no banco.
+
+    Reabrir o mesmo documento mostra o que já foi feito e NÃO gasta a cota gratuita do Gemini.
+    tipo = "traducao" ou "resumo:curto" / "resumo:medio" / "resumo:longo".
+    """
+
+    arquivo = models.ForeignKey(FileUpload, on_delete=models.CASCADE, related_name="resultados_ia")
+    tipo = models.CharField(max_length=30)
+    texto = models.TextField()
+    criado_em = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["arquivo", "tipo"], name="resultado_ia_unico"),
+        ]
+
+    def __str__(self):
+        return f"{self.arquivo} ({self.tipo})"

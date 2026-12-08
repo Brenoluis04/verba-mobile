@@ -94,7 +94,7 @@ export async function buscarTexto(id) {
 // POST /api/files/<id>/traduzir/  ->  tradução em português feita pela IA (Gemini).
 // Textos longos são traduzidos em várias partes, então o timeout é grande.
 export async function traduzirDocumento(id) {
-  const { data } = await api.post(ENDPOINTS.traduzir(id), null, { timeout: 180000 });
+  const { data } = await api.post(ENDPOINTS.traduzir(id), {}, { timeout: 180000 });
   return data.traducao;
 }
 

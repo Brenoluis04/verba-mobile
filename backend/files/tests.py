@@ -444,7 +444,7 @@ def gemini_falso(generate_content):
                 sys.modules[k] = v
 
 
-@override_settings(GEMINI_API_KEY="chave-de-teste", GEMINI_MODEL="modelo-de-teste")
+@override_settings(GEMINI_API_KEY="chave-de-teste", GEMINI_MODEL="modelo-de-teste", GEMINI_MODELOS_RESERVA=[])
 class TradutorTests(APITestCase):
     def test_partes_respeitam_o_limite_e_nao_perdem_texto(self):
         texto = "\n\n".join("Frase um. Frase dois. " * 30 for _ in range(10))
@@ -612,7 +612,7 @@ class ResumidorTests(APITestCase):
         self.assertEqual(ctx.exception.status, 422)
 
 
-@override_settings(GEMINI_API_KEY="chave-de-teste", GEMINI_MODEL="modelo-de-teste")
+@override_settings(GEMINI_API_KEY="chave-de-teste", GEMINI_MODEL="modelo-de-teste", GEMINI_MODELOS_RESERVA=[])
 class RetentativaTests(APITestCase):
     """Gemini lotado (503) é tentado de novo; a pausa é simulada para o teste não demorar."""
 

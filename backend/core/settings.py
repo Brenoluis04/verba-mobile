@@ -161,9 +161,16 @@ MAILERS = {
 # Tradução com IA (Gemini, plano gratuito). A chave fica no .env, nunca no código.
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
 GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.8-flash")
+# Modelos de reserva: cada modelo tem a sua própria cota gratuita. Se o principal ficar sem
+# cota (ou sair do ar), o próximo da lista é tentado. Separe por vírgula no .env.
+GEMINI_MODELOS_RESERVA = [
+    m.strip()
+    for m in os.environ.get("GEMINI_MODELOS_RESERVA", "gemini-3.5-flash-lite,gemini-3.1-flash-lite").split(",")
+    if m.strip()
+]
 
 REST_FRAMEWORK = {
     "DEFAULT_AUTHENTICATION_CLASSES": (
         "rest_framework_simplejwt.authentication.JWTAuthentication",
     ),
-}
+}

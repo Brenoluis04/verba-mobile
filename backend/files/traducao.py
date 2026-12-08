@@ -12,8 +12,9 @@ from django.conf import settings
 
 logger = logging.getLogger(__name__)
 
-# Tamanho (em caracteres) de cada parte enviada ao Gemini.
-TAMANHO_PARTE = 6000
+# Tamanho (em caracteres) de cada parte enviada ao Gemini. Partes maiores = menos chamadas
+# (cada chamada gasta a cota gratuita): um texto de 60 mil caracteres vira 3 chamadas, não 10.
+TAMANHO_PARTE = 20000
 # Quando o Gemini está lotado (erro 503), tenta de novo: no máximo 3 chamadas, com estas pausas (s).
 TENTATIVAS = 3
 ESPERAS = (2, 5)
@@ -77,6 +78,7 @@ class Tradutor:
 
     def __init__(self, txt):
         self.txt = txt or ""
+        self._modelo_ok = None  # último modelo que respondeu: as próximas partes começam por ele
 
     def _validar(self):
         """Confere texto, tamanho e chave antes de gastar chamadas da IA."""
@@ -104,6 +106,63 @@ class Tradutor:
         """Traduz um trecho."""
         return self._gerar(self.PROMPT + trecho)
 
+    def _modelos(self):
+        """Modelo principal + reservas (GEMINI_MODELOS_RESERVA). O que funcionou por último vai na frente."""
+        principal = settings.GEMINI_MODEL
+        reserva = getattr(settings, "GEMINI_MODELOS_RESERVA", None) or []
+        modelos = [principal]
+        for m in reserva:
+            if m and m not in modelos:  # sem repetir modelo
+                modelos.append(m)
+        if self._modelo_ok in modelos:
+            modelos.remove(self._modelo_ok)
+            modelos.insert(0, self._modelo_ok)
+        return modelos
+
+    @staticmethod
+    def _mensagem_429(erro):
+        """O Gemini usa 429 para o limite por minuto E para o diário. Mostra o motivo certo."""
+        detalhe = str(erro).lower().replace(" ", "")
+        if "perminute" in detalhe:
+            return (
+                "Muitos pedidos à IA em pouco tempo (limite por minuto). "
+                "Espere cerca de 1 minuto e tente de novo."
+            )
+        return "O limite diário de uso da IA acabou. Tente novamente mais tarde."
+
+    def _chamar_modelo(self, genai, errors, modelo, contents):
+        """Chama UM modelo (com novas tentativas se estiver lotado). Devolve a resposta ou lança TraducaoErro."""
+        for tentativa in range(TENTATIVAS):
+            try:
+                client = genai.Client(api_key=settings.GEMINI_API_KEY)
+                return client.models.generate_content(model=modelo, contents=contents)
+            except errors.APIError as e:
+                codigo = getattr(e, "code", None)
+                # O motivo real (chave inválida, API desativada, modelo inexistente...) aparece no console.
+                logger.warning("Gemini respondeu erro %s (modelo %s): %s", codigo, modelo, e)
+                if codigo == 503 and tentativa < TENTATIVAS - 1:
+                    # Modelo lotado: costuma passar em alguns segundos.
+                    time.sleep(ESPERAS[tentativa])
+                    continue
+                if codigo in (400, 401, 403):
+                    # Problema da chave: vale para todos os modelos, não adianta tentar outro.
+                    raise TraducaoErro(
+                        "A chave do Gemini foi recusada. Confira a GEMINI_API_KEY no arquivo .env.",
+                        status=503,
+                    )
+                if codigo == 429:
+                    erro = TraducaoErro(self._mensagem_429(e), status=429)
+                else:
+                    erro = TraducaoErro("O serviço de IA está com problemas. Tente novamente.", status=502)
+                erro.tentar_outro = True  # cota deste modelo acabou ou ele está fora: vale tentar a reserva
+                raise erro
+            except Exception:
+                # Sem internet, DNS, timeout etc.
+                raise TraducaoErro(
+                    "Não foi possível conectar ao serviço de IA. Verifique a internet do servidor.",
+                    status=503,
+                )
+
     def _gerar(self, contents):
         """Envia um prompt completo ao Gemini. É a única função que fala com a internet."""
         # Import aqui dentro: o resto do projeto (e os testes) funciona mesmo sem a biblioteca.
@@ -116,39 +175,18 @@ class Tradutor:
                 status=503,
             )
 
-        for tentativa in range(TENTATIVAS):
+        modelos = self._modelos()
+        for posicao, modelo in enumerate(modelos):
             try:
-                client = genai.Client(api_key=settings.GEMINI_API_KEY)
-                resposta = client.models.generate_content(
-                    model=settings.GEMINI_MODEL,
-                    contents=contents,
-                )
-                break
-            except errors.APIError as e:
-                codigo = getattr(e, "code", None)
-                # O motivo real (chave inválida, API desativada, modelo inexistente...) aparece no console.
-                logger.warning("Gemini respondeu erro %s (modelo %s): %s", codigo, settings.GEMINI_MODEL, e)
-                if codigo == 503 and tentativa < TENTATIVAS - 1:
-                    # Modelo lotado: costuma passar em alguns segundos.
-                    time.sleep(ESPERAS[tentativa])
+                resposta = self._chamar_modelo(genai, errors, modelo, contents)
+            except TraducaoErro as erro:
+                # Cota esgotada ou modelo fora do ar: tenta o próximo da lista, se houver.
+                if getattr(erro, "tentar_outro", False) and posicao < len(modelos) - 1:
+                    logger.warning("Modelo %s sem resposta; tentando %s.", modelo, modelos[posicao + 1])
                     continue
-                if codigo == 429:
-                    raise TraducaoErro(
-                        "O limite diário de uso da IA acabou. Tente novamente mais tarde.",
-                        status=429,
-                    )
-                if codigo in (400, 401, 403):
-                    raise TraducaoErro(
-                        "A chave do Gemini foi recusada. Confira a GEMINI_API_KEY no arquivo .env.",
-                        status=503,
-                    )
-                raise TraducaoErro("O serviço de IA está com problemas. Tente novamente.", status=502)
-            except Exception:
-                # Sem internet, DNS, timeout etc.
-                raise TraducaoErro(
-                    "Não foi possível conectar ao serviço de IA. Verifique a internet do servidor.",
-                    status=503,
-                )
+                raise
+            self._modelo_ok = modelo
+            break
 
         texto = (getattr(resposta, "text", None) or "").strip()
         if not texto:

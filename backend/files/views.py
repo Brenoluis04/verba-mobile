@@ -8,9 +8,24 @@ from rest_framework.exceptions import NotFound
 from rest_framework.response import Response
 
 
-from .models import FileUpload
+from .models import FileUpload, TraducaoSalva
 from .serial import FileUploadSerializer, RenomearSerializer
-from .traducao import Resumidor, Tradutor, TraducaoErro
+from .traducao import TAMANHOS_RESUMO, Resumidor, Tradutor, TraducaoErro
+
+
+def _corpo(request):
+    """Corpo da requisição como dicionário.
+
+    O front pode mandar o POST sem corpo ou com `null`; nesses casos `request.data` é None
+    e chamar `.get()` nele dava erro 500. Aqui vira um dicionário vazio.
+    """
+    dados = request.data
+    return dados if hasattr(dados, "get") else {}
+
+
+def _quer_refazer(request):
+    """{"refazer": true} ignora o resultado guardado e pede uma nova versão à IA."""
+    return str(_corpo(request).get("refazer", "")).lower() in ("true", "1")
 
 
 class MeusArquivosMixin:
@@ -128,10 +143,21 @@ class FileUploadTextoView(MeusArquivosMixin, generics.GenericAPIView):
 
 
 class FileUploadTraduzirView(MeusArquivosMixin, generics.GenericAPIView):
-    """POST /api/files/<id>/traduzir/ -> traduz o texto do PDF para português (Gemini)."""
+    """POST /api/files/<id>/traduzir/ -> traduz o texto do PDF para português (Gemini).
+
+    A tradução fica guardada: pedir de novo devolve a mesma, sem gastar a cota da IA
+    ("do_cache": true). Para traduzir outra vez: {"refazer": true}.
+    """
 
     def post(self, request, pk):
         arquivo = self.get_object()  # 404 se for de outro usuário
+        refazer = _quer_refazer(request)
+
+        if not refazer:
+            guardada = TraducaoSalva.objects.filter(arquivo=arquivo, tipo="traducao").first()
+            if guardada:
+                return Response({"id": arquivo.pk, "traducao": guardada.texto, "do_cache": True})
+
         texto, erro = _texto_do_pdf(arquivo)
         if erro:
             return erro
@@ -140,16 +166,31 @@ class FileUploadTraduzirView(MeusArquivosMixin, generics.GenericAPIView):
             traducao = Tradutor(texto).traduzir()
         except TraducaoErro as e:
             return Response({"erro": e.mensagem}, status=e.status)
-        return Response({"id": arquivo.pk, "traducao": traducao})
+
+        TraducaoSalva.objects.update_or_create(
+            arquivo=arquivo, tipo="traducao", defaults={"texto": traducao}
+        )
+        return Response({"id": arquivo.pk, "traducao": traducao, "do_cache": False})
 
 
 class FileUploadResumirView(MeusArquivosMixin, generics.GenericAPIView):
     """POST /api/files/<id>/resumir/ (opcional: {"tamanho": "curto"|"medio"|"longo"})
-    -> resumo do PDF em português (Gemini)."""
+    -> resumo do PDF em português (Gemini). Cada tamanho fica guardado separadamente
+    (igual à tradução; {"refazer": true} pede um novo)."""
 
     def post(self, request, pk):
         arquivo = self.get_object()  # 404 se for de outro usuário
-        tamanho = request.data.get("tamanho") or "medio"
+        tamanho = str(_corpo(request).get("tamanho") or "medio")
+        tipo = f"resumo:{tamanho}"
+        refazer = _quer_refazer(request)
+
+        if tamanho in TAMANHOS_RESUMO and not refazer:
+            guardado = TraducaoSalva.objects.filter(arquivo=arquivo, tipo=tipo).first()
+            if guardado:
+                return Response(
+                    {"id": arquivo.pk, "tamanho": tamanho, "resumo": guardado.texto, "do_cache": True}
+                )
+
         texto, erro = _texto_do_pdf(arquivo)
         if erro:
             return erro
@@ -158,4 +199,6 @@ class FileUploadResumirView(MeusArquivosMixin, generics.GenericAPIView):
             resumo = Resumidor(texto, tamanho).resumir()
         except TraducaoErro as e:
             return Response({"erro": e.mensagem}, status=e.status)
-        return Response({"id": arquivo.pk, "tamanho": tamanho, "resumo": resumo})
+
+        TraducaoSalva.objects.update_or_create(arquivo=arquivo, tipo=tipo, defaults={"texto": resumo})
+        return Response({"id": arquivo.pk, "tamanho": tamanho, "resumo": resumo, "do_cache": False})
